@@ -12,14 +12,19 @@ self.addEventListener('push', (e) => {
   } catch (_) {
     // Not a message from the app's service: show the plain title.
   }
+  // Tell the open app (if any) so its event log can show when notifications ring.
+  const told = self.clients
+    .matchAll({ type: 'window', includeUncontrolled: true })
+    .then((wins) => wins.forEach((w) => w.postMessage({ type: 'push', tag: n.tag })))
+    .catch(() => undefined);
   e.waitUntil(
-    self.registration.showNotification(n.title, {
+    told.then(() => self.registration.showNotification(n.title, {
       body: n.body,
       tag: n.tag,
       renotify: n.tag.startsWith('turn-') || n.tag.startsWith('chat-'),
       icon: 'icon-192.png?v=sage',
       badge: 'icon-192.png?v=sage',
-    }),
+    })),
   );
 });
 
