@@ -1,9 +1,83 @@
 /*
- * Dryfire Arcade service worker: notifications only. It does not cache the
- * app (the app always loads fresh from the server, see updateCheck.ts).
+ * Dryfire Arcade service worker.
+ *
+ * - Notifications (Web Push) for invites, turns and chat.
+ * - A copy of the app on the phone, so it opens and plays without a signal
+ *   (games at home need no internet; only online play does). The app tells
+ *   this worker which files make up its version (files.json); they are kept
+ *   in one cache per version, and older versions are removed once the new one
+ *   is complete. Opening the app always tries the server first, so updates
+ *   arrive as before; the kept copy is only used when the server can't be
+ *   reached. version.json is never answered from the copy.
  */
+const APP_CACHE_PREFIX = 'dryfire-app-';
+/** How long to wait for the server before opening the kept copy. */
+const NETWORK_WAIT_MS = 5000;
+
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
+
+const scoped = (path) => new URL(path, self.registration.scope).href;
+
+// The app's files for its version: keep them all, then drop older versions.
+self.addEventListener('message', (e) => {
+  const msg = e.data;
+  if (!msg || msg.type !== 'keep-app' || typeof msg.version !== 'string' || !Array.isArray(msg.files)) return;
+  const name = APP_CACHE_PREFIX + msg.version.replace(/[^\w.-]+/g, '_');
+  e.waitUntil(
+    (async () => {
+      const cache = await caches.open(name);
+      const have = new Set((await cache.keys()).map((r) => r.url));
+      let missing = 0;
+      for (const f of msg.files) {
+        if (typeof f !== 'string') continue;
+        const url = scoped(f);
+        if (have.has(url)) continue;
+        try {
+          const r = await fetch(url, { cache: 'no-cache' });
+          if (r.ok) await cache.put(url, r);
+          else missing++;
+        } catch (_) {
+          missing++;
+        }
+      }
+      // Complete: older copies can go. Incomplete: keep them, and try again next time.
+      if (missing === 0) {
+        for (const key of await caches.keys()) if (key.startsWith(APP_CACHE_PREFIX) && key !== name) await caches.delete(key);
+      }
+      e.source?.postMessage({ type: 'kept-app', version: msg.version, missing });
+    })(),
+  );
+});
+
+self.addEventListener('fetch', (e) => {
+  const req = e.request;
+  if (req.method !== 'GET') return;
+  const url = new URL(req.url);
+  // Only the app's own files; the online service and anything else go straight through.
+  if (url.origin !== self.location.origin || !url.href.startsWith(self.registration.scope)) return;
+  if (url.pathname.endsWith('/version.json') || url.pathname.endsWith('/files.json') || url.pathname.endsWith('/sw.js')) return;
+  if (req.mode === 'navigate') {
+    e.respondWith(openApp(req));
+    return;
+  }
+  e.respondWith(caches.match(req, { ignoreSearch: true, ignoreVary: true }).then((hit) => hit || fetch(req)));
+});
+
+/** The page: from the server when it answers in time, otherwise the kept copy. */
+async function openApp(req) {
+  const network = fetch(req);
+  network.catch(() => undefined); // Answered from the copy instead: its failure is expected.
+  const kept = () => caches.match(scoped('index.html'), { ignoreSearch: true, ignoreVary: true });
+  try {
+    return await Promise.race([
+      network,
+      new Promise((_, reject) => setTimeout(() => reject(new Error('slow')), NETWORK_WAIT_MS)),
+    ]);
+  } catch (_) {
+    return (await kept()) || network;
+  }
+}
 
 self.addEventListener('push', (e) => {
   let n = { title: 'Dryfire Arcade', body: '', tag: 'dryfire' };
@@ -18,13 +92,15 @@ self.addEventListener('push', (e) => {
     .then((wins) => wins.forEach((w) => w.postMessage({ type: 'push', tag: n.tag })))
     .catch(() => undefined);
   e.waitUntil(
-    told.then(() => self.registration.showNotification(n.title, {
-      body: n.body,
-      tag: n.tag,
-      renotify: n.tag.startsWith('turn-') || n.tag.startsWith('chat-'),
-      icon: 'icon-192.png?v=sage',
-      badge: 'icon-192.png?v=sage',
-    })),
+    told.then(() =>
+      self.registration.showNotification(n.title, {
+        body: n.body,
+        tag: n.tag,
+        renotify: n.tag.startsWith('turn-') || n.tag.startsWith('chat-'),
+        icon: 'icon-192.png?v=sage',
+        badge: 'icon-192.png?v=sage',
+      }),
+    ),
   );
 });
 
