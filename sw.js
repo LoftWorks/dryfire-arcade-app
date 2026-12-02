@@ -1,5 +1,6 @@
 /*
- * Dryfire Arcade service worker.
+ * Dryfire Arcade service worker. The build fills in __APP_NAME__ and
+ * __CACHE_PREFIX__ for each edition (src/platform/web/editions.ts).
  *
  * - Notifications (Web Push) for invites, turns and chat.
  * - A copy of the app on the phone, so it opens and plays without a signal
@@ -11,6 +12,7 @@
  *   reached. version.json is never answered from the copy.
  */
 const APP_CACHE_PREFIX = 'dryfire-app-';
+const APP_NAME = 'Dryfire Arcade';
 /** How long to wait for the server before opening the kept copy. */
 const NETWORK_WAIT_MS = 5000;
 
@@ -80,7 +82,7 @@ async function openApp(req) {
 }
 
 self.addEventListener('push', (e) => {
-  let n = { title: 'Dryfire Arcade', body: '', tag: 'dryfire' };
+  let n = { title: APP_NAME, body: '', tag: 'dryfire' };
   try {
     n = { ...n, ...e.data.json() };
   } catch (_) {
